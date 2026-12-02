@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { Game } from "./game";
 import { Hud } from "./hud";
+import { Sound } from "./audio";
 import { Input } from "./input";
 
 const parent = document.getElementById("game")!;
@@ -15,8 +16,9 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 parent.prepend(renderer.domElement);
 
 const input = new Input(renderer.domElement, hudEl);
-const hud = new Hud(hudEl, input);
-const game = new Game(input, hud);
+const sound = new Sound();
+const hud = new Hud(hudEl, input, sound);
+const game = new Game(input, hud, sound);
 
 // iOS/iPadOS report a layout viewport taller than what's actually on screen,
 // so size from visualViewport instead, minus the home-indicator inset.
@@ -54,5 +56,5 @@ renderer.setAnimationLoop((now) => {
 
 // Dev-only handle for debugging / automated playtesting.
 if (import.meta.env.DEV) {
-  (window as any).__game = { game, input, renderer, step: (dt = 1 / 60) => frame(dt) };
+  (window as any).__game = { game, input, renderer, sound, step: (dt = 1 / 60) => frame(dt) };
 }

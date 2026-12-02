@@ -1,13 +1,16 @@
 import * as THREE from "three";
-import { CAMERA, COBS, DOOR, FIELD, KERNELS, PLAYER, PUMP, ROOM, SHOVEL } from "./config";
+import type { Sound } from "./audio";
+import { CAMERA, COBS, DOOR, FIELD, KERNELS, PACKING, PLAYER, PUMP, ROOM, SHOVEL } from "./config";
 import { clamp } from "./collision";
 import { Factory } from "./factory";
 import { CobFlights, Field } from "./field";
 import { Hud } from "./hud";
 import { Input } from "./input";
 import { Kernels } from "./kernels";
+import { Packing } from "./packing";
 import { Player } from "./player";
 import { Puffs } from "./puffs";
+import { Town } from "./town";
 
 // Ties it together: reads input, walks the worker, runs picking, loading, the
 // shovel and the pump, moves corn through the machines, and places the camera.
@@ -16,12 +19,18 @@ import { Puffs } from "./puffs";
 // dropped in the intake crate, and the husker turns each one into
 // COBS.kernelsEach kernels for the (jammed) cleaner to pour onto the floor.
 // No cobs, no kernels.
+//
+// At the other end, finished popcorn piles up on the butter & salt tray.
+// Scoop it with the shovel and PACK it into the box waiting on the shipping
+// belt; every full box that goes out earns PACKING.boxValue.
 
 const INDOOR_FOG = new THREE.Color(0x2a1d14);
 const OUTDOOR_FOG = new THREE.Color(0xd6f0ff);
 const SUN_OFFSET = new THREE.Vector3(-8, 16, 10);
 
-type Action = "PUMP" | "LOAD" | "PICK" | "TOSS" | "SCOOP";
+type Action = "PUMP" | "LOAD" | "PICK" | "PACK" | "TOSS" | "SCOOP";
+
+const BUTTERED = new THREE.Color(0xffd54f);
 
 export class Game {
   readonly scene = new THREE.Scene();
@@ -31,6 +40,8 @@ export class Game {
   readonly kernels: Kernels;
   readonly puffs: Puffs;
   readonly field: Field;
+  readonly packing: Packing;
+  readonly town: Town;
   private flights: CobFlights;
   private sun: THREE.DirectionalLight;
 
@@ -53,6 +64,11 @@ export class Game {
   private huskTimer = 0;
   /** Kernels that have reached the cleaner and are waiting to pour out. */
   stock: number = COBS.startingKernels;
+  /** Buttered popcorn on the shovel. */
+  popcorn = 0;
+  /** Money earned, and boxes shipped. */
+  money = 0;
+  shipped = 0;
 
   private pumpDown = 0;
   private pumpBottomed = false;
@@ -61,7 +77,8 @@ export class Game {
 
   constructor(
     private input: Input,
-    private hud: Hud
+    private hud: Hud,
+    private sound: Sound
   ) {
     this.scene.background = new THREE.Color(0x2a1d14);
     this.scene.fog = new THREE.Fog(INDOOR_FOG.getHex(), 30, 60);
@@ -90,7 +107,18 @@ export class Game {
     this.puffs = new Puffs(this.scene);
     this.field = new Field(this.scene);
     this.flights = new CobFlights(this.scene);
+    this.town = new Town(this.scene);
     this.kernels.sinks.push({ box: this.factory.hopper, onKernel: () => this.popQueue++ });
+    this.packing = new Packing(this.scene, this.factory, {
+      shipped: () => {
+        this.shipped++;
+        this.money += PACKING.boxValue;
+        this.hud.earned(PACKING.boxValue);
+        this.sound.play("cash");
+      },
+      closing: () => this.sound.play("close"),
+      taped: () => this.sound.play("tape"),
+    });
 
     this.player.pos.set(-2, 0, 5);
     this.scene.add(this.player.root);
@@ -112,23 +140,27 @@ export class Game {
     if (wish.lengthSq() > 1) wish.normalize();
 
     // What the action button does depends on where the worker is:
-    // pump handle > intake crate (with cobs) > ripe corn (empty shovel) > shovel.
+    // pump handle > intake crate (with cobs) > pack (popcorn on the shovel) >
+    // the butter & salt tray (empty shovel) > ripe corn (empty shovel) > shovel.
     const f = this.factory;
     const p = this.player;
-    const shovelEmpty = this.kernels.carriedCount === 0;
+    const shovelEmpty = this.kernels.carriedCount === 0 && this.popcorn === 0;
     const atPump = shovelEmpty && p.pos.distanceTo(f.pumpStand) < PUMP.reach;
     const atIntake = this.cobs - this.cobsInbound > 0 && flatDistance(p.pos, f.intakeCenter) < COBS.loadReach;
     const pickAt = p.pos.clone().addScaledVector(p.forward, 0.7);
     const ripe = shovelEmpty && this.cobs < COBS.carry ? this.field.nearestRipe(pickAt, FIELD.pickReach) : -1;
+    const atTray = shovelEmpty && this.finished > 0 && this.facingTray();
     const action: Action = atPump
       ? "PUMP"
       : atIntake
         ? "LOAD"
-        : ripe >= 0
-          ? "PICK"
-          : shovelEmpty
-            ? "SCOOP"
-            : "TOSS";
+        : this.popcorn > 0
+          ? "PACK"
+          : ripe >= 0 && !atTray
+            ? "PICK"
+            : shovelEmpty
+              ? "SCOOP"
+              : "TOSS";
     const pumping = atPump && input.action;
     this.updatePump(dt, pumping);
     if (pumping) {
@@ -146,6 +178,8 @@ export class Game {
     if (pressed) {
       if (action === "LOAD") this.loadCobs();
       else if (action === "PICK") this.pickCob(ripe);
+      else if (action === "PACK") this.pack();
+      else if (action === "SCOOP" && atTray) this.scoopPopcorn();
       else if (action === "SCOOP" || action === "TOSS") this.useShovel();
     }
 
@@ -164,6 +198,7 @@ export class Game {
       if (this.huskTimer >= COBS.huskTime) {
         this.huskTimer = 0;
         this.huskQueue--;
+        this.sound.play("husk");
         f.sendKernels(() => (this.stock += COBS.kernelsEach));
       }
     } else {
@@ -200,11 +235,16 @@ export class Game {
         this.popTimer += 0.05;
         const land = f.binCenter.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.4, 0.8, (Math.random() - 0.5) * 1.4));
         this.puffs.arc(f.popperChute, land, 1.2, 0.7, () => this.bin++);
+        this.sound.play("pop", { pitch: 0.85 + Math.random() * 0.4 });
       }
     } else {
       this.popTimer = 0;
     }
     this.puffs.update(dt);
+    this.packing.update(dt);
+    this.town.update(dt);
+    p.setPopcorn(this.popcorn / PACKING.scoop);
+    this.hud.setMoney(this.money, this.shipped);
     f.setFill(Math.min(1, this.bin / 80), Math.min(1, this.finished / 150));
     f.update(dt);
 
@@ -217,6 +257,7 @@ export class Game {
   private pickCob(i: number): void {
     const from = this.field.pick(i);
     this.player.play("pick");
+    this.sound.play("pick");
     this.cobs++;
     this.cobsInbound++;
     this.flights.launch(from, this.player.basketMouth, { hop: 0.8, duration: 0.4 }, () => this.cobsInbound--);
@@ -230,9 +271,58 @@ export class Game {
     this.player.play("toss");
     for (let i = 0; i < n; i++) {
       const spot = to.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0, (Math.random() - 0.5) * 0.8));
-      this.flights.launch(from, spot, { hop: 1.2, duration: 0.5, delay: i * 0.12 }, () => this.huskQueue++);
+      this.flights.launch(from, spot, { hop: 1.2, duration: 0.5, delay: i * 0.12 }, () => {
+        this.huskQueue++;
+        this.sound.play("thunk", { pitch: 0.9 + Math.random() * 0.2 });
+      });
     }
     this.cobs -= n;
+  }
+
+  /** Is the spot just in front of the worker over the butter & salt tray? */
+  private facingTray(): boolean {
+    const at = this.player.pos.clone().addScaledVector(this.player.forward, 0.9);
+    const c = this.factory.flavorHeapCenter;
+    // The tray is 3 x 2, its middle 0.3 in front of the heap's centre; be generous.
+    return Math.abs(at.x - c.x) < 2.1 && Math.abs(at.z - (c.z + 0.3)) < 1.6;
+  }
+
+  /** Shovel a load of finished popcorn off the butter & salt tray. */
+  private scoopPopcorn(): void {
+    this.player.play("scoop");
+    this.sound.play("scoop");
+    this.popcorn = Math.min(PACKING.scoop, this.finished);
+    this.finished -= this.popcorn;
+  }
+
+  /**
+   * Fling the popcorn on the shovel into the box on the belt, if one's parked
+   * close by. Only what fits goes; the rest stays on the shovel. Anywhere
+   * else, nothing happens: popcorn is never thrown away.
+   */
+  private pack(): void {
+    const box = this.packing.parked;
+    if (!box) return;
+    const p = this.player;
+    const spot = this.packing.spot(box);
+    if (flatDistance(p.pos, spot) > PACKING.reach) return;
+    const n = Math.min(this.popcorn, this.packing.room(box));
+    if (n <= 0) return;
+    p.heading = Math.atan2(spot.x - p.pos.x, spot.z - p.pos.z);
+    p.play("toss");
+    this.sound.play("toss");
+    p.root.rotation.y = p.heading;
+    p.root.updateMatrixWorld(true);
+    const from = p.blade.getWorldPosition(new THREE.Vector3());
+    this.popcorn -= n;
+    this.packing.expect(box, n);
+    for (let i = 0; i < n; i++) {
+      const to = this.packing.dropSpot(box);
+      this.puffs.arc(from, to, 1 + Math.random() * 0.4, 0.45 + Math.random() * 0.25, () => {
+        this.packing.land(box);
+        this.sound.play("plop", { pitch: 0.8 + Math.random() * 0.4 });
+      }, BUTTERED);
+    }
   }
 
   /**
@@ -272,6 +362,7 @@ export class Game {
     const fwd = p.forward;
     if (this.kernels.carriedCount > 0) {
       p.play("toss");
+      this.sound.play("toss");
       this.kernels.toss(
         fwd.x * SHOVEL.tossForward + p.vel.x,
         SHOVEL.tossUp,
@@ -279,6 +370,7 @@ export class Game {
       );
     } else {
       p.play("scoop");
+      this.sound.play("scoop");
       const at = p.pos.clone().addScaledVector(fwd, 0.9);
       this.kernels.scoop(at, fwd, SHOVEL.reach, SHOVEL.capacity);
     }
@@ -292,7 +384,10 @@ export class Game {
     this.factory.setPumpHandle(this.pumpDown);
     this.player.pumping(held ? this.pumpDown : null);
 
-    if (this.pumpDown > 0.95) this.pumpBottomed = true;
+    if (this.pumpDown > 0.95 && !this.pumpBottomed) {
+      this.pumpBottomed = true;
+      if (this.bin > 0) this.sound.play("pump");
+    }
     if (this.pumpBottomed && this.pumpDown < 0.05) {
       this.pumpBottomed = false;
       const n = Math.min(PUMP.perStroke, this.bin);

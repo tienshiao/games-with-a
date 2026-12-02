@@ -281,8 +281,27 @@ export class Field {
     sky.renderOrder = -1;
     this.group.add(sky);
 
-    // Grass everywhere, just under the factory floor.
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), toon(0x8bc34a));
+    // Grass everywhere, just under the factory floor: a big disc that fades
+    // from green to the pale horizon toward its rim, so it melts into the
+    // sky. Like the hills it skips fog and is painted hazy instead, because
+    // seen from indoors (through the door or the windows) the fog is the
+    // factory's dark brown, which would make a dark band along the horizon.
+    const grassGeo = new THREE.RingGeometry(0, 150, 64, 12);
+    const green = new THREE.Color(0x8bc34a);
+    const haze = green.clone().lerp(horizon, 0.85);
+    const gp = grassGeo.attributes.position as THREE.BufferAttribute;
+    const grassColors: number[] = [];
+    for (let i = 0; i < gp.count; i++) {
+      const r = Math.hypot(gp.getX(i), gp.getY(i));
+      const t = THREE.MathUtils.smoothstep(r, 35, 140);
+      c.copy(green).lerp(haze, t);
+      grassColors.push(c.r, c.g, c.b);
+    }
+    grassGeo.setAttribute("color", new THREE.Float32BufferAttribute(grassColors, 3));
+    const grassMat = toon(0xffffff).clone();
+    grassMat.vertexColors = true;
+    grassMat.fog = false;
+    const grass = new THREE.Mesh(grassGeo, grassMat);
     grass.rotation.x = -Math.PI / 2;
     grass.position.y = -0.02;
     grass.receiveShadow = true;
@@ -314,7 +333,9 @@ export class Field {
     soil.receiveShadow = true;
     this.group.add(soil);
 
-    // Rolling hills on the horizon. They're seen through the door from inside
+    // Rolling hills on the horizon, all kept off the street's line (it runs
+    // along x past the factory's front; see TOWN) so the road fades into the
+    // haze instead of running into a hill. They're seen through the door from inside
     // too, where the fog is the factory's warm brown, so they skip fog and are
     // painted already hazy instead.
     const hillMat = toon(0x7cb342).clone();
@@ -322,12 +343,12 @@ export class Field {
     hillMat.fog = false;
     for (const [x, z, r, sy] of [
       [-95, -30, 30, 0.35],
-      [-110, 20, 38, 0.3],
+      [-118, -24, 38, 0.3],
       [-70, 60, 28, 0.3],
       [-60, -70, 32, 0.28],
       [20, -75, 40, 0.25],
       [30, 75, 36, 0.25],
-      [90, 0, 40, 0.3],
+      [95, -28, 40, 0.3],
     ] as const) {
       const hill = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), hillMat);
       hill.scale.y = sy;
@@ -341,10 +362,10 @@ export class Field {
       [-56, -18, 1.2],
       [-57, -6, 1],
       [-56, 8, 1.3],
-      [-60, 17, 1.1],
+      [-60, 31, 1.1],
       [-40, -23, 1],
-      [-30, 23, 1.2],
-      [-46, 24, 0.9],
+      [-34, 31, 1.2],
+      [-48, 30, 0.9],
     ] as const) {
       const trunk = part(new THREE.CylinderGeometry(0.25 * s, 0.35 * s, 2 * s, 8), 0x795548, 0.04);
       trunk.position.set(x, s, z);

@@ -30,6 +30,8 @@ export class Player {
   /** Where picked cobs fly to; its world position is the basket's mouth. */
   readonly basketMouth = new THREE.Object3D();
   private basketCobs: THREE.Object3D[] = [];
+  /** A mound of buttered popcorn on the blade, shown while carrying some. */
+  private popcornLoad = new THREE.Group();
   private walkPhase = 0;
 
   private pose: ShovelPose = "carry";
@@ -122,6 +124,18 @@ export class Player {
     lip.position.set(0, 0.06, -0.03);
     this.blade.position.set(0, 0.03, 0.32);
     this.shovel.add(handle, grip, bladeMesh, lip, this.blade);
+    // Buttered popcorn heaped on the blade: lumps in a low mound.
+    for (let i = 0; i < 11; i++) {
+      const lump = part(new THREE.IcosahedronGeometry(0.1, 0), i % 3 ? 0xffd54f : 0xfff3c4, 0.015);
+      const a = i * 2.4;
+      const r = i === 0 ? 0 : 0.1 + (i % 3) * 0.06;
+      lump.position.set(Math.cos(a) * r, 0.08 + (0.2 - r) * 0.5, Math.sin(a) * r * 1.1);
+      lump.rotation.set(a, a * 0.7, 0);
+      lump.castShadow = false;
+      this.popcornLoad.add(lump);
+    }
+    this.popcornLoad.visible = false;
+    this.blade.add(this.popcornLoad);
     this.body.add(this.shovel);
 
     // Basket on the back, cobs standing up in it.
@@ -164,6 +178,13 @@ export class Player {
   /** Show `n` cobs in the basket. */
   setCobs(n: number): void {
     this.basketCobs.forEach((c, i) => (c.visible = i < n));
+  }
+
+  /** Show popcorn on the shovel: 0 = none, 1 = a full shovel-load. */
+  setPopcorn(amount: number): void {
+    this.popcornLoad.visible = amount > 0;
+    const k = Math.min(1, amount);
+    this.popcornLoad.scale.set(0.6 + 0.4 * k, 0.4 + 0.6 * k, 0.6 + 0.4 * k);
   }
 
   get forward(): THREE.Vector3 {

@@ -99,6 +99,42 @@ export const FIELD = {
   pickReach: 1.3,
 };
 
+/** Windows in the front wall, across from the machines. */
+export const WINDOWS = {
+  /** Centre of each window along the wall. Add or remove numbers for more or fewer windows. */
+  xs: [-11, 0, 11],
+  width: 3.6,
+  /** Bottom and top of the glass, from the floor. */
+  sill: 1,
+  top: 4.2,
+};
+
+/**
+ * The street outside the front windows. It runs along x; these are the z's of
+ * its edges (the factory's front wall is at ROOM.halfZ, a sidewalk in between),
+ * then the far sidewalk up to where the buildings' fronts stand. Buildings line
+ * the far side from `fromX` to `toX`.
+ */
+export const TOWN = {
+  roadFrom: 16.5,
+  roadTo: 24.5,
+  buildingsZ: 27,
+  fromX: -28,
+  toX: 58,
+};
+
+/** Christmas in the town: the tree's plaza, the banner, and the snow. */
+export const CHRISTMAS = {
+  /** The big tree stands in a plaza this wide, centred here, across from the middle window. */
+  treeX: 0,
+  plazaWidth: 12,
+  /** The "MERRY CHRISTMAS" banner hangs between the far-side lamps nearest this x. */
+  bannerX: 23,
+  /** How many snowflakes fall over the town, and from how high. */
+  flakes: 1200,
+  snowTop: 18,
+};
+
 /** The barn door in the left wall, out to the field. */
 export const DOOR = {
   /** Centre of the doorway along the left wall. */
@@ -120,4 +156,31 @@ export const COBS = {
   huskTime: 1.2,
   /** How close to the intake crate the worker must be to load cobs in. */
   loadReach: 2.6,
+};
+
+/**
+ * 5  PACK & SHIP: a belt across the room from butter & salt, running along x into a
+ * shipping hatch in the right wall. Empty boxes come out of the box maker at
+ * its left end and stop at `fillX`; shovel finished popcorn from the tray into
+ * the box. A full box closes, gets taped and rides out through the hatch.
+ */
+export const PACKING = {
+  label: "5  PACK & SHIP",
+  color: 0x8d6e63,
+  /** The belt's centre line, and where it starts (inside the box maker). */
+  z: 5,
+  fromX: 11.6,
+  /** Where an empty box stops to be filled. */
+  fillX: 16,
+  beltSpeed: 2.2,
+  /** Popcorn one shovel-load picks up off the butter & salt tray. */
+  scoop: 15,
+  /** Popcorn that fills a box. */
+  boxHolds: 30,
+  /** Money earned for each box shipped. */
+  boxValue: 10,
+  /** How close to the parked box the worker must be to pack it. */
+  reach: 2.6,
+  /** Seconds a full box takes to fold its flaps shut before it ships. */
+  closeTime: 0.8,
 };

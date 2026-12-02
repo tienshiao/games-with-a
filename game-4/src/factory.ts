@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { DOOR, KERNELS, ROOM, STATIONS } from "./config";
+import { DOOR, KERNELS, ROOM, STATIONS, WINDOWS } from "./config";
 import { type Box, Colliders } from "./collision";
 import { cobObject } from "./field";
 import { part, sign, toon } from "./toon";
@@ -8,6 +8,7 @@ import { part, sign, toon } from "./toon";
 // order (see STATIONS in config.ts):
 //
 //   corn field → intake crate → 1 HUSKER → 2 CLEANER → 3 POPPER → bin → PUMP → 4 BUTTER & SALT
+//     → tray → 5 PACK & SHIP (the belt out front; see packing.ts)
 //
 // Corn comes from the field outside the barn door in the left wall (see
 // field.ts): pick cobs, carry them in, drop them in the intake crate. The
@@ -231,7 +232,7 @@ export class Factory {
     };
     const t = 1;
     wall(0, -halfZ - t / 2, halfX * 2 + t * 2, t);
-    wall(0, halfZ + t / 2, halfX * 2 + t * 2, t);
+    this.buildFrontWall(t);
     wall(halfX + t / 2, 0, t, halfZ * 2);
     // The left wall has the barn door in it: a piece either side of the
     // doorway, and a lintel above it. The two side pieces are solid to walk
@@ -285,6 +286,90 @@ export class Factory {
     const title = sign("POPCORN FACTORY", 0xc0392b, 10);
     title.position.set(0, 7.2, -halfZ + 0.02);
     this.group.add(title);
+  }
+
+  /**
+   * The front wall, across from the machines, with WINDOWS in it: real
+   * openings onto the sky and grass outside. It's built in pieces round each
+   * opening: full-height piers between the windows, and a strip above and
+   * below each one. Walkers, kernels and the camera are kept indoors by the
+   * room's bounds, not by the wall, so the holes need no colliders; the glass
+   * is a camera blocker so the camera pulls in in front of a window just as
+   * it does in front of the wall.
+   */
+  private buildFrontWall(t: number): void {
+    const { halfX, halfZ, height } = ROOM;
+    const z = halfZ + t / 2;
+    const cream = toon(0xf1e3c6);
+    // One cream block of wall from x0..x1, y0..y1, with the red band and the
+    // skirting board where it reaches down to them.
+    const slab = (x0: number, x1: number, y0: number, y1: number) => {
+      const w = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, t), cream);
+      const cy = (y0 + y1) / 2;
+      w.position.set((x0 + x1) / 2, cy, z);
+      w.receiveShadow = true;
+      if (y0 <= 1.1 && y1 >= 1.7) {
+        const band = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 + 0.02, 0.6, t + 0.02), toon(0xc0392b));
+        band.position.y = 1.4 - cy;
+        w.add(band);
+      }
+      if (y0 <= 0) {
+        const skirt = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 + 0.02, 0.3, t + 0.02), toon(0x5d4037));
+        skirt.position.y = 0.15 - cy;
+        w.add(skirt);
+      }
+      this.group.add(w);
+      this.cameraBlockers.push(w);
+    };
+
+    const half = WINDOWS.width / 2;
+    const { sill, top } = WINDOWS;
+    const xs = [...WINDOWS.xs].sort((a, b) => a - b);
+    let x = -halfX - t;
+    for (const wx of xs) {
+      slab(x, wx - half, 0, height);
+      slab(wx - half, wx + half, 0, sill);
+      slab(wx - half, wx + half, top, height);
+      this.buildWindow(wx, z, t);
+      x = wx + half;
+    }
+    slab(x, halfX + t, 0, height);
+  }
+
+  /** White frame, cross bars, a ledge and a pane of glass, in an opening centred at x. */
+  private buildWindow(x: number, z: number, t: number): void {
+    const half = WINDOWS.width / 2;
+    const { sill, top } = WINDOWS;
+    const midY = (sill + top) / 2;
+    const h = top - sill;
+    const bar = (bx: number, by: number, bz: number, sx: number, sy: number, sz: number, color = 0xfaf3e3) => {
+      const b = part(new THREE.BoxGeometry(sx, sy, sz), color, 0.025);
+      b.position.set(bx, by, bz);
+      // The walls don't cast shadows either; bars would stripe a fully lit floor.
+      b.castShadow = false;
+      this.group.add(b);
+    };
+    // A frame round the opening on both faces of the wall.
+    for (const face of [-1, 1]) {
+      const fz = z + face * (t / 2 + 0.03);
+      bar(x, top + 0.09, fz, WINDOWS.width + 0.36, 0.18, 0.1);
+      bar(x, sill - 0.09, fz, WINDOWS.width + 0.36, 0.18, 0.1);
+      bar(x - half - 0.09, midY, fz, 0.18, h, 0.1);
+      bar(x + half + 0.09, midY, fz, 0.18, h, 0.1);
+    }
+    // Cross bars dividing the glass into four panes.
+    bar(x, midY, z, 0.1, h, 0.1);
+    bar(x, midY, z, WINDOWS.width, 0.1, 0.1);
+    // A ledge inside, under the window.
+    bar(x, sill - 0.2, z - t / 2 - 0.15, WINDOWS.width + 0.5, 0.1, 0.3, 0x8d6e63);
+
+    const glass = new THREE.Mesh(
+      new THREE.BoxGeometry(WINDOWS.width, h, 0.04),
+      new THREE.MeshToonMaterial({ color: 0xbfe9ff, transparent: true, opacity: 0.18, depthWrite: false })
+    );
+    glass.position.set(x, midY, z);
+    this.group.add(glass);
+    this.cameraBlockers.push(glass);
   }
 
   /** Big red barn doors in the left wall, swinging out into the field. */
@@ -729,7 +814,7 @@ export function popcornMesh(scale = 1): THREE.Object3D {
 }
 
 /** A heap of popcorn: a dome with a bumpy, cloud-like surface. */
-function lumpyDome(radius: number): THREE.BufferGeometry {
+export function lumpyDome(radius: number): THREE.BufferGeometry {
   const geo = new THREE.SphereGeometry(radius, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const v = new THREE.Vector3();

@@ -16,8 +16,12 @@ interface Puff {
   duration: number;
   spin: THREE.Quaternion;
   spinAxis: THREE.Vector3;
+  color: THREE.Color;
   arrive: () => void;
 }
+
+// Instance colour multiplies the material's cream, so plain is white.
+const PLAIN = new THREE.Color(0xffffff);
 
 export class Puffs {
   private mesh: THREE.InstancedMesh;
@@ -42,6 +46,7 @@ export class Puffs {
     hullGeo.scale(1.25, 1.25, 1.25);
     this.hull = new THREE.InstancedMesh(hullGeo, INK, MAX);
     this.hull.instanceMatrix = this.mesh.instanceMatrix;
+    for (let i = 0; i < MAX; i++) this.mesh.setColorAt(i, PLAIN);
     for (const m of [this.mesh, this.hull]) {
       m.frustumCulled = false;
       m.count = 0;
@@ -49,14 +54,24 @@ export class Puffs {
     }
   }
 
-  /** Throw a puff from `from` to `to`, peaking `hop` metres above the line. */
-  arc(from: THREE.Vector3, to: THREE.Vector3, hop: number, duration: number, arrive: () => void): void {
-    this.add({ curve: null, from: from.clone(), to: to.clone(), hop, t: 0, duration, arrive });
+  /**
+   * Throw a puff from `from` to `to`, peaking `hop` metres above the line.
+   * `color` tints it (buttered popcorn is golden); plain white otherwise.
+   */
+  arc(
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    hop: number,
+    duration: number,
+    arrive: () => void,
+    color: THREE.Color = PLAIN
+  ): void {
+    this.add({ curve: null, from: from.clone(), to: to.clone(), hop, t: 0, duration, arrive, color });
   }
 
   /** Send a puff along a curve over `duration` seconds. */
   along(curve: THREE.Curve<THREE.Vector3>, duration: number, arrive: () => void): void {
-    this.add({ curve, from: new THREE.Vector3(), to: new THREE.Vector3(), hop: 0, t: 0, duration, arrive });
+    this.add({ curve, from: new THREE.Vector3(), to: new THREE.Vector3(), hop: 0, t: 0, duration, arrive, color: PLAIN });
   }
 
   update(dt: number): void {
@@ -77,12 +92,14 @@ export class Puffs {
       this.q.setFromAxisAngle(puff.spinAxis, puff.t * 8).multiply(puff.spin);
       this.m.compose(this.p, this.q, this.s);
       this.mesh.setMatrixAt(k, this.m);
+      this.mesh.setColorAt(k, puff.color);
       this.live[k++] = puff;
     }
     this.live.length = k;
     this.mesh.count = k;
     this.hull.count = k;
     this.mesh.instanceMatrix.needsUpdate = true;
+    this.mesh.instanceColor!.needsUpdate = true;
   }
 
   private add(p: Omit<Puff, "spin" | "spinAxis">): void {
