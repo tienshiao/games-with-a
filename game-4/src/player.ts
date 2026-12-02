@@ -1,14 +1,16 @@
 import * as THREE from "three";
-import { PLAYER } from "./config";
+import { COBS, PLAYER } from "./config";
 import { Colliders } from "./collision";
-import { part } from "./toon";
+import { cobObject } from "./field";
+import { part, toon } from "./toon";
 
-// The factory worker: hard hat, overalls, big shovel. Built from simple shapes
+// The factory worker: hard hat, overalls, big shovel, and a basket on their
+// back for corn cobs. Built from simple shapes
 // so the son can ask for a different look without anyone opening a 3D app.
 //
 // Local +z is the way the worker faces.
 
-export type ShovelPose = "carry" | "scoop" | "toss" | "pump";
+export type ShovelPose = "carry" | "scoop" | "toss" | "pick" | "pump";
 
 export class Player {
   readonly root = new THREE.Group();
@@ -25,6 +27,9 @@ export class Player {
   private shovel = new THREE.Group();
   /** Where carried kernels sit; its matrixWorld is the blade's frame. */
   readonly blade = new THREE.Object3D();
+  /** Where picked cobs fly to; its world position is the basket's mouth. */
+  readonly basketMouth = new THREE.Object3D();
+  private basketCobs: THREE.Object3D[] = [];
   private walkPhase = 0;
 
   private pose: ShovelPose = "carry";
@@ -119,8 +124,46 @@ export class Player {
     this.shovel.add(handle, grip, bladeMesh, lip, this.blade);
     this.body.add(this.shovel);
 
+    // Basket on the back, cobs standing up in it.
+    const basket = new THREE.Group();
+    basket.position.set(0, 1.25, -0.5);
+    basket.rotation.x = -0.15;
+    const weave = part(new THREE.CylinderGeometry(0.3, 0.24, 0.5, 12, 1, true), 0xb07a3e, 0.03);
+    const weaveMat = toon(0xb07a3e).clone();
+    weaveMat.side = THREE.DoubleSide; // open top: see the inside too
+    weave.material = weaveMat;
+    const rim = part(new THREE.TorusGeometry(0.3, 0.035, 6, 16), 0x8a5a2b, 0.015);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 0.25;
+    const bottom = part(new THREE.CylinderGeometry(0.24, 0.24, 0.04, 12), 0x8a5a2b, 0);
+    bottom.position.y = -0.23;
+    for (const sx of [-0.2, 0.2]) {
+      const strap = part(new THREE.BoxGeometry(0.06, 0.6, 0.03), 0x5d4037, 0.01);
+      strap.position.set(sx, 0.15, 0.26);
+      basket.add(strap);
+    }
+    basket.add(weave, rim, bottom);
+    this.basketMouth.position.set(0, 0.3, 0);
+    basket.add(this.basketMouth);
+    for (let i = 0; i < COBS.carry; i++) {
+      const cob = cobObject();
+      const a = (i / COBS.carry) * Math.PI * 2;
+      const r = i === 0 ? 0 : 0.14;
+      cob.position.set(Math.cos(a) * r, 0.12 + (i % 2) * 0.04, Math.sin(a) * r);
+      cob.rotation.set(Math.sin(a) * 0.35, a, Math.cos(a) * 0.35);
+      cob.visible = false;
+      basket.add(cob);
+      this.basketCobs.push(cob);
+    }
+    this.body.add(basket);
+
     this.root.rotation.y = this.heading;
     this.setShovelPose(0);
+  }
+
+  /** Show `n` cobs in the basket. */
+  setCobs(n: number): void {
+    this.basketCobs.forEach((c, i) => (c.visible = i < n));
   }
 
   get forward(): THREE.Vector3 {
@@ -185,6 +228,11 @@ export class Player {
       // Heave up and forward over 0.4 s.
       const t = Math.min(1, this.poseTime / 0.4);
       s = Math.sin(t * Math.PI) * 1.4;
+      if (t >= 1) this.pose = "carry";
+    } else if (this.pose === "pick") {
+      // A quick tug up and back over 0.3 s.
+      const t = Math.min(1, this.poseTime / 0.3);
+      s = Math.sin(t * Math.PI) * 0.8;
       if (t >= 1) this.pose = "carry";
     } else if (this.pose === "pump") {
       s = 0;

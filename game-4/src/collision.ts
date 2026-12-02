@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { ROOM } from "./config";
+import { FIELD, ROOM } from "./config";
 
 // Solid things in the factory are axis-aligned boxes. The worker is a circle on
 // the floor; kernels are small balls. Both get pushed back out of any box they
@@ -23,7 +23,11 @@ export class Colliders {
     return box;
   }
 
-  /** Push a walker (a circle on the floor) out of every box and keep it in the room. */
+  /**
+   * Push a walker (a circle on the floor) out of every box and keep it inside
+   * the world: the room plus the corn field beyond its left wall. The left wall
+   * itself is a pair of boxes with the doorway between them.
+   */
   resolveWalker(pos: THREE.Vector3, radius: number): void {
     for (const b of this.boxes) {
       // Boxes up in the air (pipes, signs) don't block walking.
@@ -51,7 +55,7 @@ export class Colliders {
         else pos.z = b.max.z + radius;
       }
     }
-    pos.x = clamp(pos.x, -ROOM.halfX + radius, ROOM.halfX - radius);
+    pos.x = clamp(pos.x, FIELD.minX + radius, ROOM.halfX - radius);
     pos.z = clamp(pos.z, -ROOM.halfZ + radius, ROOM.halfZ - radius);
   }
 }

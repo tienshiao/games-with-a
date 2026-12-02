@@ -77,3 +77,47 @@ export const STATIONS = {
   popper: { label: "3  POPPER", x: 4, color: 0xe53935 },
   flavor: { label: "4  BUTTER & SALT", x: 16, color: 0xffb300 },
 } as const;
+
+/**
+ * The corn field outside the factory's left wall. It spans the same z-range as
+ * the room (-ROOM.halfZ..ROOM.halfZ) and runs from the wall out to `minX`,
+ * where the fence is. Rows run along x, `rowGap` apart, with an aisle lined up
+ * with the door.
+ */
+export const FIELD = {
+  minX: -46,
+  /** Corn grows between these x's. */
+  cornFromX: -26,
+  cornToX: -43,
+  rowGap: 2,
+  /** Distance between stalks along a row. */
+  stalkGap: 0.9,
+  /** Seconds after picking before a new cob starts to grow, and how long it takes to grow. */
+  regrowDelay: 20,
+  growTime: 3,
+  /** How close (from just in front of the worker) a ripe cob must be to pick it. */
+  pickReach: 1.3,
+};
+
+/** The barn door in the left wall, out to the field. */
+export const DOOR = {
+  /** Centre of the doorway along the left wall. */
+  z: 0,
+  width: 4,
+  height: 4.6,
+  /** It swings open when the worker is this close. */
+  openDistance: 5,
+};
+
+export const COBS = {
+  /** Most cobs the basket on the worker's back holds. */
+  carry: 5,
+  /** Kernels each cob turns into once husked. */
+  kernelsEach: 40,
+  /** Kernels already on their way to the cleaner when the game starts. */
+  startingKernels: 120,
+  /** Seconds the husker takes per cob. */
+  huskTime: 1.2,
+  /** How close to the intake crate the worker must be to load cobs in. */
+  loadReach: 2.6,
+};

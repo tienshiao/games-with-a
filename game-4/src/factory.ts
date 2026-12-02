@@ -1,12 +1,18 @@
 import * as THREE from "three";
-import { KERNELS, ROOM, STATIONS } from "./config";
+import { DOOR, KERNELS, ROOM, STATIONS } from "./config";
 import { type Box, Colliders } from "./collision";
+import { cobObject } from "./field";
 import { part, sign, toon } from "./toon";
 
 // The factory room and its machines, laid out along the back wall in process
 // order (see STATIONS in config.ts):
 //
-//   1 HUSKER → 2 CLEANER → 3 POPPER → bin → PUMP → 4 BUTTER & SALT
+//   corn field → intake crate → 1 HUSKER → 2 CLEANER → 3 POPPER → bin → PUMP → 4 BUTTER & SALT
+//
+// Corn comes from the field outside the barn door in the left wall (see
+// field.ts): pick cobs, carry them in, drop them in the intake crate. The
+// husker strips each cob and sends a pile of kernels down the belt to the
+// cleaner.
 //
 // What's broken today: the cleaner's output spout is jammed open, so kernels
 // pour out onto the floor instead of riding along to the popper. Shovel them
@@ -37,9 +43,22 @@ export class Factory {
   /** The glass pipe popcorn travels up when pumped. */
   readonly pipe: THREE.CatmullRomCurve3;
   readonly flavorHeapCenter = new THREE.Vector3(STATIONS.flavor.x, 0, BACK_Z + 3.3);
+  /** The crate by the husker that cobs get dropped into: its middle on the floor, and its open top. */
+  readonly intakeCenter = new THREE.Vector3(STATIONS.husker.x - 4.4, 0, BACK_Z + 0.6);
+  readonly intakeMouth = new THREE.Vector3(STATIONS.husker.x - 4.4, 1.1, BACK_Z + 0.6);
 
   private spinners: Array<{ obj: THREE.Object3D; axis: "x" | "y" | "z"; speed: number }> = [];
-  private conveyors: Array<{ items: THREE.Object3D[]; from: THREE.Vector3; to: THREE.Vector3; speed: number }> = [];
+  /** The husker → cleaner belt, and the kernel piles riding it. */
+  private belt!: { from: THREE.Vector3; to: THREE.Vector3; speed: number };
+  private piles: Array<{ obj: THREE.Object3D; u: number; arrive: () => void }> = [];
+  private pilePool: THREE.Object3D[] = [];
+  private huskerHub!: THREE.Object3D;
+  private huskerSpin = 0;
+  private huskerWorking = false;
+  private intakeCobs: THREE.Object3D[] = [];
+  private doorLeaves: THREE.Object3D[] = [];
+  private doorBox!: Box;
+  private doorOpen = 0;
   private alarm: THREE.Mesh;
   private alarmLight: THREE.PointLight;
   private pumpLever = new THREE.Group();
@@ -54,6 +73,7 @@ export class Factory {
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
     this.buildRoom();
+    this.buildDoor();
     this.buildHusker();
     this.buildCleaner();
     this.alarm = this.group.getObjectByName("alarm") as THREE.Mesh;
@@ -89,17 +109,62 @@ export class Factory {
     this.popping = Math.max(this.popping, seconds);
   }
 
+  /** Show how many cobs are waiting in the intake crate. */
+  setIntakeCobs(n: number): void {
+    this.intakeCobs.forEach((c, i) => (c.visible = i < n));
+  }
+
+  /** The husker's wheel races while it has a cob to strip. */
+  huskerBusy(on: boolean): void {
+    this.huskerWorking = on;
+  }
+
+  /** Put a pile of fresh kernels on the belt; `arrive` runs when it reaches the cleaner. */
+  sendKernels(arrive: () => void): void {
+    const obj = this.pilePool.pop() ?? kernelPile();
+    this.group.add(obj);
+    obj.position.copy(this.belt.from);
+    this.piles.push({ obj, u: 0, arrive });
+  }
+
+  /** Swing the barn door open when the worker comes near it, shut when they leave. */
+  updateDoor(dt: number, walker: THREE.Vector3): void {
+    const near = Math.hypot(walker.x - (-ROOM.halfX - 0.5), walker.z - DOOR.z) < DOOR.openDistance;
+    const step = dt * 1.6;
+    this.doorOpen = Math.max(0, Math.min(1, this.doorOpen + (near ? step : -step)));
+    // Ease in and out, swinging outward into the field.
+    const e = this.doorOpen * this.doorOpen * (3 - 2 * this.doorOpen);
+    const angle = e * 1.75;
+    this.doorLeaves[0].rotation.y = -angle;
+    this.doorLeaves[1].rotation.y = angle;
+    // Solid until it's mostly open. (A box raised off the floor doesn't block walking or kernels.)
+    const shut = this.doorOpen < 0.6;
+    this.doorBox.min.y = shut ? 0 : 100;
+    this.doorBox.max.y = shut ? DOOR.height : 101;
+  }
+
   update(dt: number): void {
     this.time += dt;
     const t = this.time;
     for (const s of this.spinners) s.obj.rotation[s.axis] += s.speed * dt;
-    for (const c of this.conveyors) {
-      const len = c.from.distanceTo(c.to);
-      c.items.forEach((item, k) => {
-        const u = (((t * c.speed) / len + k / c.items.length) % 1 + 1) % 1;
-        item.position.lerpVectors(c.from, c.to, u);
-      });
-    }
+
+    // Husker wheel: idles slowly, races while working.
+    this.huskerSpin += ((this.huskerWorking ? 10 : 0.6) - this.huskerSpin) * Math.min(1, 4 * dt);
+    this.huskerHub.rotation.z += this.huskerSpin * dt;
+
+    // Kernel piles ride the belt to the cleaner.
+    const len = this.belt.from.distanceTo(this.belt.to);
+    this.piles = this.piles.filter((p) => {
+      p.u += (this.belt.speed * dt) / len;
+      if (p.u >= 1) {
+        this.group.remove(p.obj);
+        this.pilePool.push(p.obj);
+        p.arrive();
+        return false;
+      }
+      p.obj.position.lerpVectors(this.belt.from, this.belt.to, p.u);
+      return true;
+    });
 
     // The broken cleaner's alarm.
     const on = Math.sin(t * 8) > 0;
@@ -167,8 +232,32 @@ export class Factory {
     const t = 1;
     wall(0, -halfZ - t / 2, halfX * 2 + t * 2, t);
     wall(0, halfZ + t / 2, halfX * 2 + t * 2, t);
-    wall(-halfX - t / 2, 0, t, halfZ * 2);
     wall(halfX + t / 2, 0, t, halfZ * 2);
+    // The left wall has the barn door in it: a piece either side of the
+    // doorway, and a lintel above it. The two side pieces are solid to walk
+    // into, since the field beyond is walkable.
+    const d0 = DOOR.z - DOOR.width / 2;
+    const d1 = DOOR.z + DOOR.width / 2;
+    const lx = -halfX - t / 2;
+    wall(lx, (-halfZ + d0) / 2, t, d0 + halfZ);
+    wall(lx, (d1 + halfZ) / 2, t, halfZ - d1);
+    this.colliders.add(lx, (-halfZ + d0) / 2, t, height, d0 + halfZ);
+    this.colliders.add(lx, (d1 + halfZ) / 2, t, height, halfZ - d1);
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(t, height - DOOR.height, DOOR.width), toon(0xf1e3c6));
+    lintel.position.set(lx, (height + DOOR.height) / 2, DOOR.z);
+    lintel.receiveShadow = true;
+    this.group.add(lintel);
+    this.cameraBlockers.push(lintel);
+
+    // A roof, so the building looks solid from out in the field.
+    const roof = part(new THREE.BoxGeometry(halfX * 2 + 3, 0.5, halfZ * 2 + 3), 0x8d3b2f, 0.05);
+    roof.position.y = height + 0.3; // clear of the ceiling, so they never flicker
+    roof.castShadow = false;
+    this.group.add(roof);
+    const outsideName = sign("POPCORN FACTORY", 0xc0392b, 8);
+    outsideName.position.set(-halfX - t - 0.03, DOOR.height + 1.8, DOOR.z);
+    outsideName.rotation.y = -Math.PI / 2;
+    this.group.add(outsideName);
 
     // Ceiling beams and hanging lamps.
     for (let x = -halfX + 4; x < halfX; x += 8) {
@@ -198,6 +287,56 @@ export class Factory {
     this.group.add(title);
   }
 
+  /** Big red barn doors in the left wall, swinging out into the field. */
+  private buildDoor(): void {
+    const outer = -ROOM.halfX - 1; // outside face of the wall
+    const half = DOOR.width / 2;
+    const h = DOOR.height - 0.05;
+    for (const side of [-1, 1]) {
+      // Hinged at the jamb; the leaf reaches toward the middle of the doorway.
+      const hinge = new THREE.Group();
+      hinge.position.set(outer - 0.08, 0, DOOR.z + side * half);
+      const leaf = part(new THREE.BoxGeometry(0.14, h, half - 0.03), 0xb3261e, 0.04);
+      leaf.position.set(0, h / 2, -side * (half / 2));
+      hinge.add(leaf);
+      // White frame and cross-brace on both faces.
+      for (const face of [-1, 1]) {
+        const fx = face * 0.09;
+        const trim = (y: number, z: number, sy: number, sz: number, rot = 0) => {
+          const b = part(new THREE.BoxGeometry(0.04, sy, sz), 0xfaf3e3, 0.015);
+          b.position.set(fx, y, z);
+          b.rotation.x = rot;
+          leaf.add(b);
+        };
+        const w = half - 0.03;
+        trim(h / 2 - 0.1, 0, 0.18, w);
+        trim(-h / 2 + 0.1, 0, 0.18, w);
+        trim(0, w / 2 - 0.09, h, 0.18);
+        trim(0, -w / 2 + 0.09, h, 0.18);
+        const diag = Math.hypot(w - 0.3, h - 0.3);
+        const a = Math.atan2(w - 0.3, h - 0.3);
+        trim(0, 0, diag, 0.16, a);
+        trim(0, 0, diag, 0.16, -a);
+      }
+      this.group.add(hinge);
+      this.doorLeaves.push(hinge);
+      this.cameraBlockers.push(leaf);
+    }
+    // While shut, the door is a wall.
+    this.doorBox = this.colliders.add(-ROOM.halfX - 0.6, DOOR.z, 1.2, DOOR.height, DOOR.width);
+
+    // Concrete threshold across the wall's thickness, so there's no gap in the floor.
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.04, DOOR.width), toon(0xb0a898));
+    sill.position.set(-ROOM.halfX - 0.5, 0.0, DOOR.z);
+    sill.receiveShadow = true;
+    this.group.add(sill);
+
+    const inside = sign("CORN FIELD", 0x689f38, 3.6);
+    inside.position.set(-ROOM.halfX + 0.03, DOOR.height + 0.9, DOOR.z);
+    inside.rotation.y = Math.PI / 2;
+    this.group.add(inside);
+  }
+
   /** A station's name board, up on a post behind the machine. */
   private label(text: string, x: number, color: number, y = 5.6): void {
     const s = sign(text, color, 4.2);
@@ -215,7 +354,8 @@ export class Factory {
     return m;
   }
 
-  private conveyor(from: THREE.Vector3, to: THREE.Vector3, make: () => THREE.Object3D, count: number, speed: number): void {
+  /** A belt between two points, on legs. Returns nothing; things riding it are placed by update(). */
+  private conveyor(from: THREE.Vector3, to: THREE.Vector3): void {
     const dir = to.clone().sub(from);
     const len = dir.length();
     const belt = part(new THREE.BoxGeometry(len, 0.15, 1.1), 0x37474f, 0.03);
@@ -231,13 +371,6 @@ export class Factory {
       this.group.add(leg);
     }
     this.colliders.add(belt.position.x, belt.position.z, Math.abs(dir.x) + 0.2, belt.position.y + 0.1, 1.1);
-    const items: THREE.Object3D[] = [];
-    for (let i = 0; i < count; i++) {
-      const it = make();
-      this.group.add(it);
-      items.push(it);
-    }
-    this.conveyors.push({ items, from, to, speed });
   }
 
   // ------------------------------------------------------------ stations ---
@@ -260,45 +393,62 @@ export class Factory {
     hub.add(part(new THREE.BoxGeometry(0.2, 1.8, 0.2), 0x6d4c41, 0.03));
     hub.position.z += 0.15;
     this.group.add(funnel, stack, wheel, hub);
-    this.spinners.push({ obj: hub, axis: "z", speed: 3 });
+    this.huskerHub = hub;
     this.label(label, x, color);
 
-    // Whole cobs ride in from the left...
-    this.conveyor(
-      new THREE.Vector3(-ROOM.halfX + 1, 1.3, BACK_Z),
-      new THREE.Vector3(x - 2, 1.3, BACK_Z),
-      () => {
-        const cob = new THREE.Group();
-        const corn = part(new THREE.CapsuleGeometry(0.17, 0.6, 4, 10), 0xffd54f, 0.03);
-        corn.rotation.z = Math.PI / 2;
-        const husk = part(new THREE.ConeGeometry(0.22, 0.5, 8), 0x7cb342, 0.03);
-        husk.rotation.z = Math.PI / 2;
-        husk.position.x = -0.45;
-        cob.add(corn, husk);
-        cob.position.y = 0.2;
-        const holder = new THREE.Group();
-        holder.add(cob);
-        return holder;
-      },
-      4,
-      0.8
-    );
-    // ...and kernels ride out to the cleaner.
-    this.conveyor(
-      new THREE.Vector3(x + 2, 1.1, BACK_Z),
-      new THREE.Vector3(STATIONS.cleaner.x - 1.8, 1.1, BACK_Z),
-      () => {
-        const pile = new THREE.Group();
-        for (let i = 0; i < 6; i++) {
-          const k = new THREE.Mesh(new THREE.IcosahedronGeometry(KERNELS.radius * 1.2, 0), toon(0xffc21a));
-          k.position.set((Math.random() - 0.5) * 0.4, 0.1 + Math.random() * 0.1, (Math.random() - 0.5) * 0.5);
-          pile.add(k);
-        }
-        return pile;
-      },
-      6,
-      1
-    );
+    this.buildIntake();
+
+    // Kernels ride out to the cleaner, one pile per husked cob.
+    const from = new THREE.Vector3(x + 2, 1.1, BACK_Z);
+    const to = new THREE.Vector3(STATIONS.cleaner.x - 1.8, 1.1, BACK_Z);
+    this.conveyor(from, to);
+    this.belt = { from, to, speed: 1.6 };
+  }
+
+  /** An open wooden crate beside the husker for dropping cobs in, with a chute into the machine. */
+  private buildIntake(): void {
+    const c = this.intakeCenter;
+    const w = 2, h = 1.05, d = 2, t = 0.14;
+    for (const [px, pz, sx, sz] of [
+      [0, -d / 2, w, t],
+      [0, d / 2, w, t],
+      [-w / 2, 0, t, d],
+      [w / 2, 0, t, d],
+    ] as const) {
+      const side = part(new THREE.BoxGeometry(sx, h, sz), 0xc49a5a, 0.03);
+      side.position.set(c.x + px, h / 2, c.z + pz);
+      this.group.add(side);
+    }
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(w - 0.1, 0.1, d - 0.1), toon(0x6d4c41));
+    floor.position.set(c.x, 0.4, c.z);
+    this.group.add(floor);
+    this.colliders.add(c.x, c.z, w, h, d);
+    this.cameraBlockers.push(floor);
+
+    // Cobs waiting their turn, lying in the crate.
+    const room = 8;
+    for (let i = 0; i < room; i++) {
+      const cob = cobObject();
+      cob.rotation.set(Math.PI / 2, 0, (Math.random() - 0.5) * 1.2 + (i % 2) * Math.PI);
+      cob.position.set(c.x - 0.55 + (i % 4) * 0.36, 0.55 + Math.floor(i / 4) * 0.18, c.z - 0.2 + Math.floor(i / 4) * 0.3);
+      cob.visible = false;
+      this.group.add(cob);
+      this.intakeCobs.push(cob);
+    }
+
+    // Chute from the crate up into the husker's side.
+    const huskerLeft = STATIONS.husker.x - 2;
+    const chute = part(new THREE.BoxGeometry(huskerLeft - (c.x + w / 2) + 0.3, 0.12, 0.9), 0x78909c, 0.03);
+    chute.position.set((huskerLeft + c.x + w / 2) / 2, 1.25, BACK_Z + 0.2);
+    chute.rotation.z = 0.35;
+    this.group.add(chute);
+
+    const s = sign("CORN COBS IN HERE", 0x689f38, 2.6);
+    s.position.set(c.x, 2.4, c.z - 0.6);
+    s.rotation.x = -0.15;
+    const post = part(new THREE.BoxGeometry(0.12, 2.5, 0.12), 0x6d4c41, 0.02);
+    post.position.set(c.x, 1.25, c.z - d / 2 - 0.1);
+    this.group.add(s, post);
   }
 
   private buildCleaner(): void {
@@ -592,4 +742,16 @@ function lumpyDome(radius: number): THREE.BufferGeometry {
   }
   geo.computeVertexNormals();
   return geo;
+}
+
+/** A little heap of kernels for the belt. */
+function kernelPile(): THREE.Object3D {
+  const pile = new THREE.Group();
+  for (let i = 0; i < 9; i++) {
+    const k = new THREE.Mesh(new THREE.IcosahedronGeometry(KERNELS.radius * 1.2, 0), toon(0xffc21a));
+    k.position.set((Math.random() - 0.5) * 0.45, 0.1 + Math.random() * 0.12, (Math.random() - 0.5) * 0.55);
+    k.castShadow = true;
+    pile.add(k);
+  }
+  return pile;
 }
